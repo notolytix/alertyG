@@ -1,0 +1,116 @@
+# alertyG
+
+A small webhook bridge that receives [Prometheus Alertmanager](https://prometheus.io/docs/alerting/alertmanager/) notifications and forwards them to [Google Chat](https://developers.google.com/chat) spaces as richly formatted cards.
+
+Alertmanager `POST`s a notification to alertyG, which routes it to the correct Google Chat space (based on an alert label), renders a configurable card template, and delivers it — with retries, throttling, and de-duplication of resolved alerts.
+
+## Features
+
+- **Label-based routing** — fan out alerts to different Google Chat spaces using the `channel` group label on each Alertmanager notification.
+- **Configurable templates** — Go `text/template` for both the message card and an optional header, with helpers for filtering firing/resolved alerts and formatting timestamps.
+- **Asynchronous delivery** — the HTTP handler responds `202 Accepted` immediately; delivery (with retry + throttle) runs in the background so Alertmanager is never held open.
+- **Resilient sending** — automatic retries with backoff and minimum-interval throttling to respect Google Chat rate limits.
+- **Resolved de-duplication** — a TTL-bounded tracker avoids re-sending "resolved" notifications for alerts already reported.
+- **Structured logging** — `log/slog` with selectable `text`/`json` output and configurable level; webhook URLs are redacted in logs.
+- **Graceful shutdown** — drains in-flight deliveries on `SIGINT`/`SIGTERM`.
+- **Prometheus metrics** — exposed at `/metrics`.
+
+## Endpoints
+
+| Method | Path        | Description                                              |
+| ------ | ----------- | ------------------------------------------------------- |
+| `POST` | `/dispatch` | Receives an Alertmanager webhook payload. Returns `202`.|
+| `GET`  | `/health`   | Liveness/readiness check. Returns `503` while draining. |
+| `GET`  | `/metrics`  | Prometheus metrics.                                     |
+
+## Configuration
+
+alertyG reads a TOML config file (default `config.toml`). See [config.toml](config.toml) for a complete example.
+
+```toml
+[application]
+addr = "0.0.0.0:7313"
+log_level = "debug"            # debug | info | warn | error
+logger = "text"                # text | json
+resolved_ttl_minutes = 30
+proxy_url = ""                 # optional outbound proxy
+timezone = "Europe/Sofia"
+
+[routes]
+[routes.devops]
+webhook_url = "https://chat.googleapis.com/v1/spaces/.../messages?key=...&token=..."
+
+[templates]
+header = '''...'''
+message = '''...'''
+```
+
+### Routing
+
+Each notification is routed by the `channel` value in its `groupLabels` to the matching `[routes.<name>]` entry. For example, a group with `channel: devops` is delivered to `routes.devops.webhook_url`. Groups with no matching route are dropped (and logged).
+
+### Overrides
+
+Settings can be overridden at runtime. Precedence is **flags > environment > config file**.
+
+| Setting   | Flag          | Environment           |
+| --------- | ------------- | --------------------- |
+| Listen address | `-addr`      | `ALERTYG_ADDR`        |
+| Proxy URL | `-proxy_url`  | `ALERTYG_PROXY_URL`   |
+| Log level | `-log_level`  | `ALERTYG_LOG_LEVEL`   |
+| Log format| `-logger`     | `ALERTYG_LOGGER`      |
+| Config path | `-config`   | —                     |
+
+## Running
+
+### From source
+
+Requires Go 1.25+.
+
+```bash
+go run ./cmd/app -config config.toml
+```
+
+Or build a binary:
+
+```bash
+go build -o alertyG ./cmd/app
+./alertyG -config config.toml
+```
+
+### With Docker
+
+```bash
+docker build -t alertyg:latest .
+docker run --rm -p 7313:7313 \
+  -v "$PWD/config.toml:/etc/alertyG/config.toml:ro" \
+  alertyg:latest
+```
+
+## Wiring up Alertmanager
+
+Point an Alertmanager webhook receiver at alertyG:
+
+```yaml
+receivers:
+  - name: alertyg
+    webhook_configs:
+      - url: http://alertyg:7313/dispatch
+        send_resolved: true
+```
+
+Make sure the alerts carry a `channel` label that matches a configured route. A sample payload is available in [api.http](api.http) for manual testing:
+
+```bash
+curl -X POST http://localhost:7313/dispatch \
+  -H 'Content-Type: application/json' \
+  --data-binary @payload.json
+```
+
+## Development
+
+```bash
+go build ./...
+go vet ./...
+go test ./...
+```
