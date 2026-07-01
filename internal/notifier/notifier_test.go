@@ -313,6 +313,47 @@ func TestNotify_ResolvedSentOncePerFingerprint(t *testing.T) {
 	}
 }
 
+func TestNotify_ResolvedRetriedAfterDeliveryFailure(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	var delivered int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		atomic.AddInt32(&delivered, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	n := newTestNotifier(t, srv.Client(), map[string]string{"devops": srv.URL})
+
+	resolved := types.Alertmanager{
+		Version:     "4",
+		GroupKey:    "g1",
+		Receiver:    "r",
+		GroupLabels: map[string]string{"channel": "devops"},
+		Alerts:      []types.Alert{{Status: "resolved", Fingerprint: "a1"}},
+	}
+
+	// First delivery exhausts retries and fails: the fingerprint must be
+	// forgotten so a later resend is not suppressed for the whole TTL window.
+	if err := n.Notify(context.Background(), resolved); err == nil {
+		t.Fatal("first Notify should return the delivery error")
+	}
+
+	// A later Alertmanager resend now succeeds.
+	fail.Store(false)
+	if err := n.Notify(context.Background(), resolved); err != nil {
+		t.Fatalf("second Notify: %v", err)
+	}
+
+	if got := atomic.LoadInt32(&delivered); got != 1 {
+		t.Fatalf("delivered = %d, want 1 (resend retried after earlier failure)", got)
+	}
+}
+
 func TestNewNotifier_NilRoutesError(t *testing.T) {
 	_, err := NewNotifier(http.DefaultClient, discardLogger(), `H`, `{}`, "UTC", nil, time.Minute)
 	if err == nil || !strings.Contains(err.Error(), "routes resolver is required") {
