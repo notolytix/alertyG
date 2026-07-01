@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 
 	"github.com/Rinsuind/alertyG/internal/types"
@@ -16,13 +17,16 @@ func (s *Server) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		"content_length", r.ContentLength,
 	)
 
-	if ct := r.Header.Get("Content-Type"); ct != "" && ct != "application/json" {
-		s.logger.Warn("dispatch rejected: unsupported content type",
-			"remote_addr", r.RemoteAddr,
-			"content_type", ct,
-		)
-		http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
-		return
+	if ct := r.Header.Get("Content-Type"); ct != "" {
+		mediaType, _, err := mime.ParseMediaType(ct)
+		if err != nil || mediaType != "application/json" {
+			s.logger.Warn("dispatch rejected: unsupported content type",
+				"remote_addr", r.RemoteAddr,
+				"content_type", ct,
+			)
+			http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
+			return
+		}
 	}
 
 	payload, err := decodeDispatchRequest(w, r)

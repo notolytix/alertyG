@@ -96,6 +96,30 @@ func TestHandleDispatch_RejectsWrongContentType(t *testing.T) {
 	}
 }
 
+func TestHandleDispatch_AcceptsContentTypeWithCharset(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/dispatch", strings.NewReader(validAlertmanagerBody))
+	r.Header.Set("Content-Type", "application/json; charset=utf-8")
+	w := httptest.NewRecorder()
+
+	newTestServer().handleDispatch(w, r)
+
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want %d", w.Code, http.StatusAccepted)
+	}
+}
+
+func TestHandleDispatch_RejectsMalformedContentType(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/dispatch", strings.NewReader(validAlertmanagerBody))
+	r.Header.Set("Content-Type", "application/json; charset")
+	w := httptest.NewRecorder()
+
+	newTestServer().handleDispatch(w, r)
+
+	if w.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("status = %d, want %d", w.Code, http.StatusUnsupportedMediaType)
+	}
+}
+
 func TestHandleHealth_OK(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/health", nil)
 	w := httptest.NewRecorder()

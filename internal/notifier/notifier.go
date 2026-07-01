@@ -127,8 +127,13 @@ func (n *Notifier) sendGroup(ctx context.Context, group types.Alertmanager) erro
 		msg := group
 		msg.Status = "resolved"
 		msg.Alerts = newResolved
-		if err := n.renderAndSend(ctx, webhookURL, msg); err != nil && firstErr == nil {
-			firstErr = err
+		if err := n.renderAndSend(ctx, webhookURL, msg); err != nil {
+			for _, a := range newResolved {
+				n.tracker.forget(group.GroupKey, a.Fingerprint)
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
 

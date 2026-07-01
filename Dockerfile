@@ -13,9 +13,6 @@ RUN apk add --no-cache tini ca-certificates && \
 
 COPY --from=builder /build/alertyG /usr/local/bin/alertyG
 
-RUN mkdir -p /var/lib/alertyG/data && \
-    chown -R alertyG:alertyG /var/lib/alertyG
-
 USER alertyG
 
 ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/alertyG"]
