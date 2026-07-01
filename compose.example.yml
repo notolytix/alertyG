@@ -1,0 +1,17 @@
+services:
+  alertyg:
+    image: ghcr.io/notolytix/alertyg:latest
+    container_name: alertyg
+    ports:
+      - "7313:7313"
+    volumes:
+      - ./config.toml:/etc/alertyg/config.toml:ro
+    command:
+      - "--config=/etc/alertyg/config.toml"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:7313/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s

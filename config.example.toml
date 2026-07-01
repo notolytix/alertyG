@@ -1,0 +1,62 @@
+[application]
+addr = "0.0.0.0:7313"
+log_level = "info"
+resolved_ttl_minutes = 30
+logger = "text"
+proxy_url = ""
+timezone = "Europe/London"
+
+[routes]
+[routes.channelOne]
+webhook_url = "https://chat.googleapis.com/v1/spaces/..."
+[routes.channelTwo]
+webhook_url = "https://chat.googleapis.com/v1/spaces/..."
+
+[templates]
+header = '''
+ENV NAME [{{ if eq .Status `firing` }}🔥 FIRING:{{ .Alerts | firing | len }}{{ else }}✅ RESOLVED:{{ .Alerts | resolved | len }}{{ end }}]
+'''
+message = '''
+{
+  "cardsV2": [
+    {
+      "cardId": "alert-card",
+      "card": {
+        "header": {
+          "title": "ENV NAME [{{ if eq .Status `firing` }}FIRING:{{ .Alerts | firing | len }}{{ else }}RESOLVED:{{ .Alerts | resolved | len }}{{ end }}]"
+        },
+        "sections": [
+          {
+            "widgets": [
+              {
+                "textParagraph": {
+                  "text": "<b>{{ .GroupLabels.alertname }}</b><br>{{ if eq .Status `firing` }}{{ .Alerts | firing | len }} firing alert(s):{{ else }}{{ .Alerts | resolved | len }} resolved alert(s):{{ end }}<br>{{ range .Alerts }}{{ trim .Annotations.summary }}<br>{{ end }}"
+                }
+              },
+              {
+                "buttonList": {
+                  "buttons": [
+                    {
+                      "text": "OPEN IN ALERTMANAGER",
+                      "onClick": {
+                        "openLink": {
+                          "url": "https://alertmanager:9093/alerts"
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "textParagraph": {
+                  "text": "{{ time }}"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
+'''
