@@ -4,16 +4,16 @@ WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
 COPY . .
-RUN CGO_ENABLED=0 go build -ldflags="-s -w" -trimpath -o alertyG ./cmd/app
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -trimpath -o alertyg ./cmd/app
 
 FROM alpine:3.24.1
 
 RUN apk add --no-cache tini ca-certificates && \
-    adduser -D -H -s /sbin/nologin alertyG
+    adduser -D -H -s /sbin/nologin alertyg
 
-COPY --from=builder /build/alertyG /usr/local/bin/alertyG
+COPY --from=builder /build/alertyg /usr/local/bin/alertyg
 
-USER alertyG
+USER alertyg
 
-ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/alertyG"]
-CMD ["-config", "/etc/alertyG/config.toml"]
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/alertyg"]
+CMD ["-config", "/etc/alertyg/config.toml"]

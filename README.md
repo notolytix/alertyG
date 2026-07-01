@@ -83,9 +83,19 @@ go build -o alertyG ./cmd/app
 ```bash
 docker build -t alertyg:latest .
 docker run --rm -p 7313:7313 \
-  -v "$PWD/config.toml:/etc/alertyG/config.toml:ro" \
+  -v "$PWD/config.toml:/etc/alertyg/config.toml:ro" \
   alertyg:latest
 ```
+
+### With Docker Compose
+
+A [compose.yml](compose.yml) is provided that builds the image, mounts your `config.toml`, publishes port `7313`, and adds a `/health` healthcheck:
+
+```bash
+docker compose up --build
+```
+
+The server is then reachable at `http://localhost:7313`. Other containers on the same Docker network can reach it via the service name, e.g. `http://alertyg:7313/dispatch`.
 
 ## Wiring up Alertmanager
 
