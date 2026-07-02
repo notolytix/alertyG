@@ -60,11 +60,18 @@ func NewNotifier(httpClient *http.Client, logger *slog.Logger, headerText, messa
 		retryDelay:    googleChatRetryDelay,
 	}
 
+	nowFunc, err := newNowFunc(timezone)
+	if err != nil {
+		logger.Warn("invalid timezone; falling back to UTC",
+			"timezone", timezone,
+			"error", err,
+		)
+	}
 	funcs := template.FuncMap{
 		"firing":   filterFiring,
 		"resolved": filterResolved,
 		"trim":     trim,
-		"time":     newNowFunc(timezone),
+		"time":     nowFunc,
 	}
 
 	headerTmpl, err := template.New("header").Funcs(funcs).Parse(headerText)

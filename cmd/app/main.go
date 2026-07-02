@@ -13,6 +13,10 @@ import (
 	"syscall"
 	"time"
 
+	// Embed the timezone database so `timezone` works in containers
+	// that ship without a system tzdata package.
+	_ "time/tzdata"
+
 	"github.com/Rinsuind/alertyG/internal/clients"
 	"github.com/Rinsuind/alertyG/internal/config"
 	"github.com/Rinsuind/alertyG/internal/logging"

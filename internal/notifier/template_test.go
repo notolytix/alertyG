@@ -46,7 +46,10 @@ func TestTrim(t *testing.T) {
 }
 
 func TestNewNowFunc_InvalidTZFallsBackToUTC(t *testing.T) {
-	f := newNowFunc("Not/AZone")
+	f, err := newNowFunc("Not/AZone")
+	if err == nil {
+		t.Fatal("expected an error for an invalid timezone")
+	}
 	out := f()
 	if !strings.HasSuffix(out, "UTC") {
 		t.Fatalf("expected UTC fallback, got %q", out)
@@ -54,7 +57,10 @@ func TestNewNowFunc_InvalidTZFallsBackToUTC(t *testing.T) {
 }
 
 func TestNewNowFunc_ValidTZRenders(t *testing.T) {
-	f := newNowFunc("UTC")
+	f, err := newNowFunc("UTC")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	if out := f(); out == "" {
 		t.Fatal("expected a rendered time, got empty string")
 	}
