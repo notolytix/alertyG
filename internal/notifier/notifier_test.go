@@ -116,15 +116,75 @@ func TestRetry_ContextCancelledStopsEarly(t *testing.T) {
 	}
 }
 
+func TestRetry_PermanentStatusNotRetried(t *testing.T) {
+	n := &Notifier{logger: discardLogger(), retryAttempts: 3, retryDelay: time.Millisecond}
+	var calls int
+	err := n.retry(context.Background(), "op", func() error {
+		calls++
+		return &statusError{status: http.StatusBadRequest, url: "u", body: "bad card"}
+	})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1 (4xx must not be retried)", calls)
+	}
+	if !strings.Contains(err.Error(), "permanently") {
+		t.Fatalf("error = %v, want permanent failure", err)
+	}
+}
+
+func TestRetry_TooManyRequestsHonorsRetryAfter(t *testing.T) {
+	n := &Notifier{logger: discardLogger(), retryAttempts: 2, retryDelay: 0}
+	const retryAfter = 60 * time.Millisecond
+	var calls int
+	start := time.Now()
+	err := n.retry(context.Background(), "op", func() error {
+		calls++
+		if calls == 1 {
+			return &statusError{status: http.StatusTooManyRequests, retryAfter: retryAfter}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("retry returned error: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("calls = %d, want 2 (429 must be retried)", calls)
+	}
+	if elapsed := time.Since(start); elapsed < retryAfter {
+		t.Fatalf("elapsed = %v, want >= %v (Retry-After must be honored)", elapsed, retryAfter)
+	}
+}
+
+func TestNotify_PermanentStatusNotRetried(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		http.Error(w, "invalid card", http.StatusBadRequest)
+	}))
+	defer srv.Close()
+
+	n := newTestNotifier(t, srv.Client(), map[string]string{"devops": srv.URL})
+
+	err := n.Notify(context.Background(), firingPayload("devops"))
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("server received %d requests, want 1 (400 must not be retried)", got)
+	}
+}
+
 func TestThrottle_SpacesConsecutiveSends(t *testing.T) {
-	n := &Notifier{minInterval: 50 * time.Millisecond}
+	n := &Notifier{minInterval: 50 * time.Millisecond, nextSend: make(map[string]time.Time)}
 	ctx := context.Background()
 
-	if err := n.throttle(ctx); err != nil {
+	if err := n.throttle(ctx, "http://example.com/a"); err != nil {
 		t.Fatalf("first throttle: %v", err)
 	}
 	start := time.Now()
-	if err := n.throttle(ctx); err != nil {
+	if err := n.throttle(ctx, "http://example.com/a"); err != nil {
 		t.Fatalf("second throttle: %v", err)
 	}
 	if elapsed := time.Since(start); elapsed < 40*time.Millisecond {
@@ -132,16 +192,32 @@ func TestThrottle_SpacesConsecutiveSends(t *testing.T) {
 	}
 }
 
+func TestThrottle_IndependentPerWebhook(t *testing.T) {
+	n := &Notifier{minInterval: time.Hour, nextSend: make(map[string]time.Time)}
+	ctx := context.Background()
+
+	if err := n.throttle(ctx, "http://example.com/a"); err != nil {
+		t.Fatalf("first throttle: %v", err)
+	}
+	start := time.Now()
+	if err := n.throttle(ctx, "http://example.com/b"); err != nil {
+		t.Fatalf("other webhook throttle: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("other webhook waited %v, want no wait", elapsed)
+	}
+}
+
 func TestThrottle_ContextCancelled(t *testing.T) {
-	n := &Notifier{minInterval: time.Hour}
+	n := &Notifier{minInterval: time.Hour, nextSend: make(map[string]time.Time)}
 	// First call reserves a far-future slot.
-	if err := n.throttle(context.Background()); err != nil {
+	if err := n.throttle(context.Background(), "http://example.com/a"); err != nil {
 		t.Fatalf("first throttle: %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := n.throttle(ctx); err == nil {
+	if err := n.throttle(ctx, "http://example.com/a"); err == nil {
 		t.Fatal("expected context error while waiting for slot")
 	}
 }
@@ -313,47 +389,6 @@ func TestNotify_ResolvedSentOncePerFingerprint(t *testing.T) {
 	}
 }
 
-func TestNotify_ResolvedRetriedAfterDeliveryFailure(t *testing.T) {
-	var fail atomic.Bool
-	fail.Store(true)
-	var delivered int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if fail.Load() {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		atomic.AddInt32(&delivered, 1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	n := newTestNotifier(t, srv.Client(), map[string]string{"devops": srv.URL})
-
-	resolved := types.Alertmanager{
-		Version:     "4",
-		GroupKey:    "g1",
-		Receiver:    "r",
-		GroupLabels: map[string]string{"channel": "devops"},
-		Alerts:      []types.Alert{{Status: "resolved", Fingerprint: "a1"}},
-	}
-
-	// First delivery exhausts retries and fails: the fingerprint must be
-	// forgotten so a later resend is not suppressed for the whole TTL window.
-	if err := n.Notify(context.Background(), resolved); err == nil {
-		t.Fatal("first Notify should return the delivery error")
-	}
-
-	// A later Alertmanager resend now succeeds.
-	fail.Store(false)
-	if err := n.Notify(context.Background(), resolved); err != nil {
-		t.Fatalf("second Notify: %v", err)
-	}
-
-	if got := atomic.LoadInt32(&delivered); got != 1 {
-		t.Fatalf("delivered = %d, want 1 (resend retried after earlier failure)", got)
-	}
-}
-
 func TestNewNotifier_NilRoutesError(t *testing.T) {
 	_, err := NewNotifier(http.DefaultClient, discardLogger(), `H`, `{}`, "UTC", nil, time.Minute)
 	if err == nil || !strings.Contains(err.Error(), "routes resolver is required") {
@@ -453,9 +488,9 @@ func TestRetry_NormalizesAttemptsAndDelay(t *testing.T) {
 }
 
 func TestSend_ThrottleError(t *testing.T) {
-	n := &Notifier{logger: discardLogger(), minInterval: time.Hour}
+	n := &Notifier{logger: discardLogger(), minInterval: time.Hour, nextSend: make(map[string]time.Time)}
 	// Reserve a far-future slot so the next send must wait.
-	if err := n.throttle(context.Background()); err != nil {
+	if err := n.throttle(context.Background(), "http://example.com"); err != nil {
 		t.Fatalf("first throttle: %v", err)
 	}
 

@@ -86,7 +86,7 @@ func TestRun_ServerStartError(t *testing.T) {
 
 func TestRun_GracefulShutdownOnContextCancel(t *testing.T) {
 	addr := freeAddr(t)
-	cfg := writeConfig(t, "[application]\naddr = \""+addr+"\"\n\n[routes]\n[routes.devops]\nwebhook_url = \"https://example.com/devops\"\n")
+	cfg := writeConfig(t, "[application]\naddr = \""+addr+"\"\n\n[routes]\n[routes.devops]\nwebhook_url = \"https://example.com/devops\"\n\n[templates]\nmessage = \"{}\"\n")
 	ctx, cancel := context.WithCancel(context.Background())
 
 	done := make(chan error, 1)

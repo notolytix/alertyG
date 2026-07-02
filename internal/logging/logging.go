@@ -11,10 +11,10 @@ func New(w io.Writer, level, format string) *slog.Logger {
 
 	var handler slog.Handler
 	switch strings.ToLower(strings.TrimSpace(format)) {
-	case "text":
-		handler = slog.NewTextHandler(w, opts)
-	default:
+	case "json":
 		handler = slog.NewJSONHandler(w, opts)
+	default:
+		handler = slog.NewTextHandler(w, opts)
 	}
 	return slog.New(handler)
 }

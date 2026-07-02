@@ -96,6 +96,19 @@ func TestHandleDispatch_RejectsWrongContentType(t *testing.T) {
 	}
 }
 
+func TestHandleDispatch_BodyTooLargeReturns413(t *testing.T) {
+	body := `{"version":"` + strings.Repeat("a", 2<<20) + `"}`
+	r := httptest.NewRequest(http.MethodPost, "/dispatch", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+
+	newTestServer().handleDispatch(w, r)
+
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want %d", w.Code, http.StatusRequestEntityTooLarge)
+	}
+}
+
 func TestHandleDispatch_AcceptsContentTypeWithCharset(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/dispatch", strings.NewReader(validAlertmanagerBody))
 	r.Header.Set("Content-Type", "application/json; charset=utf-8")

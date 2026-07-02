@@ -2,6 +2,11 @@ package types
 
 import "time"
 
+const (
+	StatusFiring   = "firing"
+	StatusResolved = "resolved"
+)
+
 type Alertmanager struct {
 	Version           string            `json:"version"`
 	GroupKey          string            `json:"groupKey"`

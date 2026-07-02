@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/Rinsuind/alertyG/internal/metrics"
 	"github.com/Rinsuind/alertyG/internal/types"
 )
 
@@ -32,7 +34,7 @@ type Notifier struct {
 	routes        RouteResolver
 	tracker       *resolvedTracker
 	sendMu        sync.Mutex
-	nextSend      time.Time
+	nextSend      map[string]time.Time
 	minInterval   time.Duration
 	retryAttempts int
 	retryDelay    time.Duration
@@ -55,6 +57,7 @@ func NewNotifier(httpClient *http.Client, logger *slog.Logger, headerText, messa
 		logger:        logger,
 		routes:        routes,
 		tracker:       newResolvedTracker(resolvedTTL, logger),
+		nextSend:      make(map[string]time.Time),
 		minInterval:   googleChatMinInterval,
 		retryAttempts: googleChatRetryAttempts,
 		retryDelay:    googleChatRetryDelay,
@@ -64,7 +67,8 @@ func NewNotifier(httpClient *http.Client, logger *slog.Logger, headerText, messa
 		"firing":   filterFiring,
 		"resolved": filterResolved,
 		"trim":     trim,
-		"time":     newNowFunc(timezone),
+		"json":     jsonEscape,
+		"time":     newNowFunc(timezone, logger),
 	}
 
 	headerTmpl, err := template.New("header").Funcs(funcs).Parse(headerText)
@@ -91,6 +95,7 @@ func (n *Notifier) Notify(ctx context.Context, payload types.Alertmanager) error
 func (n *Notifier) sendGroup(ctx context.Context, group types.Alertmanager) error {
 	webhookURL, ok := n.routes(group)
 	if !ok || webhookURL == "" {
+		metrics.GroupsDroppedNoRoute.Inc()
 		n.logger.Warn("no route for alert group; dropping",
 			"group", group.GroupKey,
 			"receiver", group.Receiver,
@@ -110,7 +115,7 @@ func (n *Notifier) sendGroup(ctx context.Context, group types.Alertmanager) erro
 
 	if len(firing) > 0 {
 		msg := group
-		msg.Status = "firing"
+		msg.Status = types.StatusFiring
 		msg.Alerts = firing
 		if err := n.renderAndSend(ctx, webhookURL, msg); err != nil {
 			firstErr = err
@@ -125,7 +130,7 @@ func (n *Notifier) sendGroup(ctx context.Context, group types.Alertmanager) erro
 	}
 	if len(newResolved) > 0 {
 		msg := group
-		msg.Status = "resolved"
+		msg.Status = types.StatusResolved
 		msg.Alerts = newResolved
 		if err := n.renderAndSend(ctx, webhookURL, msg); err != nil {
 			for _, a := range newResolved {
@@ -146,7 +151,6 @@ func (n *Notifier) renderAndSend(ctx context.Context, webhookURL string, group t
 		return fmt.Errorf("render message template: %w", err)
 	}
 
-	// The header template renders the plain-text bubble shown above the card.
 	var headerBuf bytes.Buffer
 	if err := n.headerTmpl.Execute(&headerBuf, group); err != nil {
 		return fmt.Errorf("render header template: %w", err)
@@ -157,7 +161,7 @@ func (n *Notifier) renderAndSend(ctx context.Context, webhookURL string, group t
 		return err
 	}
 
-	n.logger.Info("card template rendered",
+	n.logger.Debug("card template rendered",
 		"group", group.GroupKey,
 		"status", group.Status,
 	)
@@ -182,7 +186,7 @@ func injectText(card []byte, text string) ([]byte, error) {
 	textJSON, _ := json.Marshal(text)
 
 	inner := bytes.TrimSpace(trimmed[1 : len(trimmed)-1])
-	out := make([]byte, 0, len(trimmed)+len(textJSON)+len(`,"text":`))
+	out := make([]byte, 0, len(trimmed))
 	out = append(out, '{')
 	if len(inner) > 0 {
 		out = append(out, inner...)
@@ -216,6 +220,16 @@ func (n *Notifier) retry(ctx context.Context, operation string, fn func() error)
 			}
 			return nil
 		}
+		var se *statusError
+		if errors.As(err, &se) && !se.retryable() {
+			n.logger.Warn("operation failed with permanent error, not retrying",
+				"operation", operation,
+				"attempt", attempt,
+				"status", se.status,
+				"error", err,
+			)
+			return fmt.Errorf("%s failed permanently: %w", operation, err)
+		}
 		if attempt >= attempts {
 			n.logger.Warn("operation failed, giving up",
 				"operation", operation,
@@ -225,11 +239,16 @@ func (n *Notifier) retry(ctx context.Context, operation string, fn func() error)
 			)
 			return fmt.Errorf("%s failed after %d attempts: %w", operation, attempt, err)
 		}
+		wait := delay
+		if se != nil && se.retryAfter > 0 {
+			wait = se.retryAfter
+		}
+		metrics.Retries.Inc()
 		n.logger.Warn("operation failed, retrying",
 			"operation", operation,
 			"attempt", attempt,
 			"max_attempts", attempts,
-			"retry_in", delay,
+			"retry_in", wait,
 			"error", err,
 		)
 		select {
@@ -240,13 +259,13 @@ func (n *Notifier) retry(ctx context.Context, operation string, fn func() error)
 				"error", ctx.Err(),
 			)
 			return fmt.Errorf("%s cancelled after %d attempts: %w", operation, attempt, ctx.Err())
-		case <-time.After(delay):
+		case <-time.After(wait):
 		}
 	}
 }
 
 func (n *Notifier) send(ctx context.Context, webhookURL string, body []byte) error {
-	if err := n.throttle(ctx); err != nil {
+	if err := n.throttle(ctx, webhookURL); err != nil {
 		return fmt.Errorf("throttle webhook send: %w", err)
 	}
 
@@ -267,10 +286,6 @@ func (n *Notifier) send(ctx context.Context, webhookURL string, body []byte) err
 
 	redactedURL := redactWebhookURL(webhookURL)
 
-	n.logger.Info("webhook delivered",
-		"url", redactedURL,
-		"status", resp.StatusCode,
-	)
 	n.logger.Debug("webhook response body",
 		"url", redactedURL,
 		"status", resp.StatusCode,
@@ -278,8 +293,18 @@ func (n *Notifier) send(ctx context.Context, webhookURL string, body []byte) err
 	)
 
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("webhook %s returned %d: %s", redactedURL, resp.StatusCode, bytes.TrimSpace(respBody))
+		return &statusError{
+			status:     resp.StatusCode,
+			retryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+			url:        redactedURL,
+			body:       string(bytes.TrimSpace(respBody)),
+		}
 	}
+
+	n.logger.Info("webhook delivered",
+		"url", redactedURL,
+		"status", resp.StatusCode,
+	)
 	return nil
 }
 
@@ -298,7 +323,7 @@ func redactWebhookURL(raw string) string {
 	return u.String()
 }
 
-func (n *Notifier) throttle(ctx context.Context) error {
+func (n *Notifier) throttle(ctx context.Context, webhookURL string) error {
 	if n.minInterval <= 0 {
 		return nil
 	}
@@ -306,12 +331,12 @@ func (n *Notifier) throttle(ctx context.Context) error {
 	n.sendMu.Lock()
 	now := time.Now()
 	start := now
-	if n.nextSend.After(now) {
-		start = n.nextSend
+	prev := n.nextSend[webhookURL]
+	if prev.After(now) {
+		start = prev
 	}
-	prev := n.nextSend
 	reserved := start.Add(n.minInterval)
-	n.nextSend = reserved
+	n.nextSend[webhookURL] = reserved
 	n.sendMu.Unlock()
 
 	wait := time.Until(start)
@@ -324,8 +349,8 @@ func (n *Notifier) throttle(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 		n.sendMu.Lock()
-		if n.nextSend.Equal(reserved) {
-			n.nextSend = prev
+		if n.nextSend[webhookURL].Equal(reserved) {
+			n.nextSend[webhookURL] = prev
 		}
 		n.sendMu.Unlock()
 		return ctx.Err()

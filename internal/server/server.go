@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"log/slog"
+	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -14,9 +15,13 @@ import (
 
 type Notifier interface {
 	Notify(ctx context.Context, payload types.Alertmanager) error
+	Route(payload types.Alertmanager) (webhookURL string, ok bool)
 }
 
-const deliveryTimeout = 30 * time.Second
+const (
+	deliveryTimeout = 30 * time.Second
+	routeQueueSize  = 512
+)
 
 type Server struct {
 	httpSrv  *http.Server
@@ -25,7 +30,10 @@ type Server struct {
 	logger   *slog.Logger
 	baseCtx  context.Context
 	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+	lanesMu  sync.Mutex
+	lanes    map[string]chan types.Alertmanager
+	drain    chan struct{}
+	workerWg sync.WaitGroup
 }
 
 func NewServer(listenAddr string, notifier Notifier, logger *slog.Logger) *Server {
@@ -40,6 +48,8 @@ func NewServer(listenAddr string, notifier Notifier, logger *slog.Logger) *Serve
 		logger:   logger,
 		baseCtx:  baseCtx,
 		cancel:   cancel,
+		lanes:    make(map[string]chan types.Alertmanager),
+		drain:    make(chan struct{}),
 	}
 
 	mux := http.NewServeMux()
@@ -59,8 +69,12 @@ func NewServer(listenAddr string, notifier Notifier, logger *slog.Logger) *Serve
 }
 
 func (s *Server) Start() error {
-	s.logger.Info("http server listening", "addr", s.httpSrv.Addr)
-	return s.httpSrv.ListenAndServe()
+	ln, err := net.Listen("tcp", s.httpSrv.Addr)
+	if err != nil {
+		return err
+	}
+	s.logger.Info("http server listening", "addr", ln.Addr().String())
+	return s.httpSrv.Serve(ln)
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
@@ -69,9 +83,11 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 	httpErr := s.httpSrv.Shutdown(ctx)
 
+	close(s.drain)
+
 	done := make(chan struct{})
 	go func() {
-		s.wg.Wait()
+		s.workerWg.Wait()
 		close(done)
 	}()
 	select {

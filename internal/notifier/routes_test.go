@@ -6,6 +6,18 @@ import (
 	"github.com/Rinsuind/alertyG/internal/types"
 )
 
+func TestNotifier_Route(t *testing.T) {
+	n := &Notifier{routes: RouteByLabel("channel", map[string]string{"devops": "https://hook.example/devops"})}
+
+	url, ok := n.Route(types.Alertmanager{GroupLabels: map[string]string{"channel": "devops"}})
+	if !ok || url != "https://hook.example/devops" {
+		t.Fatalf("Route() = (%q, %v), want (%q, true)", url, ok, "https://hook.example/devops")
+	}
+	if _, ok := n.Route(types.Alertmanager{}); ok {
+		t.Fatal("Route() ok = true for unroutable group, want false")
+	}
+}
+
 func TestRouteByLabel(t *testing.T) {
 	routes := map[string]string{
 		"devops": "https://hook.example/devops",

@@ -8,20 +8,33 @@ Alertmanager `POST`s a notification to alertyG, which routes it to the correct G
 
 - **Label-based routing** — fan out alerts to different Google Chat spaces using the `channel` group label on each Alertmanager notification.
 - **Configurable templates** — Go `text/template` for both the message card and an optional header, with helpers for filtering firing/resolved alerts and formatting timestamps.
-- **Asynchronous delivery** — the HTTP handler responds `202 Accepted` immediately; delivery (with retry + throttle) runs in the background so Alertmanager is never held open.
-- **Resilient sending** — automatic retries with backoff and minimum-interval throttling to respect Google Chat rate limits.
+- **Asynchronous delivery** — the HTTP handler responds `202 Accepted` immediately; delivery (with retry + throttle) runs through a bounded per-route queue in the background so Alertmanager is never held open. When a route's queue is full, alertyG responds `429` so Alertmanager retries later instead of alerts being dropped.
+- **Resilient sending** — automatic retries with backoff and per-webhook minimum-interval throttling to respect Google Chat rate limits; each webhook gets its own delivery worker and queue, so one slow space never blocks the others.
 - **Resolved de-duplication** — a TTL-bounded tracker avoids re-sending "resolved" notifications for alerts already reported.
 - **Structured logging** — `log/slog` with selectable `text`/`json` output and configurable level; webhook URLs are redacted in logs.
 - **Graceful shutdown** — drains in-flight deliveries on `SIGINT`/`SIGTERM`.
-- **Prometheus metrics** — exposed at `/metrics`.
+- **Prometheus metrics** — exposed at `/metrics`, including dispatches received/rejected, delivery outcomes, retries, no-route drops, and delivery queue depth (`alertyg_*`).
 
 ## Endpoints
 
 | Method | Path        | Description                                              |
 | ------ | ----------- | ------------------------------------------------------- |
-| `POST` | `/dispatch` | Receives an Alertmanager webhook payload. Returns `202`.|
+| `POST` | `/dispatch` | Receives an Alertmanager webhook payload. Returns `202`, or `429` when the route's delivery queue is full. |
 | `GET`  | `/health`   | Liveness/readiness check. Returns `503` while draining. |
 | `GET`  | `/metrics`  | Prometheus metrics.                                     |
+
+## Metrics
+
+In addition to the default Go/process metrics, alertyG exposes:
+
+| Metric                                  | Type    | Labels   | Description                                                        |
+| --------------------------------------- | ------- | -------- | ------------------------------------------------------------------ |
+| `alertyg_dispatches_received_total`     | counter | —        | Alertmanager webhook payloads accepted for delivery.               |
+| `alertyg_dispatches_rejected_total`     | counter | `reason` | Dispatch requests rejected before delivery (`queue_full`, `invalid_payload`, `unsupported_media_type`, `body_too_large`). |
+| `alertyg_deliveries_total`              | counter | `result` | Delivery outcomes per alert group (`ok`, `error`).                 |
+| `alertyg_delivery_queue_depth`          | gauge   | —        | Alert groups currently waiting across all per-route delivery queues. |
+| `alertyg_groups_dropped_no_route_total` | counter | —        | Alert groups dropped because no route matched.                     |
+| `alertyg_webhook_retries_total`         | counter | —        | Webhook send attempts beyond the first.                            |
 
 ## Configuration
 
@@ -89,7 +102,7 @@ docker run --rm -p 7313:7313 \
 
 ### With Docker Compose
 
-A [compose.yml](compose.yml) is provided that builds the image, mounts your `config.toml`, publishes port `7313`, and adds a `/health` healthcheck:
+A [compose.example.yml](compose.example.yml) is provided that builds the image, mounts your `config.toml`, publishes port `7313`, and adds a `/health` healthcheck:
 
 ```bash
 docker compose up --build

@@ -78,6 +78,19 @@ func validate(cfg *Config) error {
 	if err := validateAddr(cfg.Application.Addr); err != nil {
 		return err
 	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Application.LogLevel)) {
+	case "debug", "info", "warn", "warning", "error":
+	default:
+		return fmt.Errorf("invalid log_level %q: must be debug|info|warn|error", cfg.Application.LogLevel)
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Application.Logger)) {
+	case "text", "json":
+	default:
+		return fmt.Errorf("invalid logger %q: must be text|json", cfg.Application.Logger)
+	}
+	if err := validateRoutes(cfg); err != nil {
+		return err
+	}
 	if cfg.Application.ProxyURL == "" {
 		return nil
 	}
@@ -87,6 +100,22 @@ func validate(cfg *Config) error {
 	}
 	if u.Scheme == "" || u.Host == "" {
 		return fmt.Errorf("invalid proxy_url %q: must include scheme and host", cfg.Application.ProxyURL)
+	}
+	return nil
+}
+
+func validateRoutes(cfg *Config) error {
+	for name, r := range cfg.Routes {
+		u, err := url.ParseRequestURI(r.WebhookURL)
+		if err != nil {
+			return fmt.Errorf("route %q: invalid webhook_url %q: %w", name, r.WebhookURL, err)
+		}
+		if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("route %q: webhook_url %q must be an http(s) URL with a host", name, r.WebhookURL)
+		}
+	}
+	if len(cfg.Routes) > 0 && strings.TrimSpace(cfg.Templates.Message) == "" {
+		return errors.New("templates.message must not be empty when routes are configured")
 	}
 	return nil
 }
