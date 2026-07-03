@@ -36,13 +36,22 @@ func TestNew_TextFormat(t *testing.T) {
 	}
 }
 
-func TestNew_JSONFormatDefault(t *testing.T) {
+func TestNew_JSONFormat(t *testing.T) {
 	var buf bytes.Buffer
-	// Any unrecognized format falls back to JSON.
-	l := New(&buf, "info", "")
+	l := New(&buf, "info", "json")
 	l.Info("hello")
 	if !strings.Contains(buf.String(), `"msg":"hello"`) {
 		t.Fatalf("expected JSON output, got %q", buf.String())
+	}
+}
+
+func TestNew_TextFormatDefault(t *testing.T) {
+	var buf bytes.Buffer
+	// Any unrecognized format falls back to text, matching the config default.
+	l := New(&buf, "info", "")
+	l.Info("hello")
+	if !strings.Contains(buf.String(), "msg=hello") {
+		t.Fatalf("expected text output, got %q", buf.String())
 	}
 }
 

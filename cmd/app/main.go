@@ -55,6 +55,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		routes[name] = r.WebhookURL
 	}
 
+	logger.Info("starting alertyG",
+		"addr", cfg.Application.Addr,
+		"log_level", cfg.Application.LogLevel,
+		"timezone", cfg.Application.Timezone,
+		"routes", len(routes),
+	)
+
 	httpClient, err := clients.NewClient(cfg.Application.ProxyURL)
 	if err != nil {
 		return fmt.Errorf("init http client: %w", err)

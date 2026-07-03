@@ -67,6 +67,60 @@ func TestLoadInvalidTOML(t *testing.T) {
 	}
 }
 
+func TestLoad_RouteValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		route   string
+		wantErr bool
+	}{
+		{"valid https", `webhook_url = "https://chat.googleapis.com/v1/spaces/x/messages"`, false},
+		{"valid http", `webhook_url = "http://relay.internal:8080/hook"`, false},
+		{"empty", `webhook_url = ""`, true},
+		{"missing scheme", `webhook_url = "chat.googleapis.com/v1"`, true},
+		{"unsupported scheme", `webhook_url = "ftp://example.com/hook"`, true},
+		{"scheme only", `webhook_url = "https://"`, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sample := "[routes]\n[routes.devops]\n" + tc.route + "\n\n[templates]\nmessage = \"{}\"\n"
+			_, err := Load(writeConfig(t, sample), Overrides{})
+			if tc.wantErr && err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("Load returned error: %v", err)
+			}
+		})
+	}
+}
+
+func TestLoad_RoutesRequireMessageTemplate(t *testing.T) {
+	sample := "[routes]\n[routes.devops]\nwebhook_url = \"https://example.com/hook\"\n"
+	if _, err := Load(writeConfig(t, sample), Overrides{}); err == nil {
+		t.Fatal("expected error for missing templates.message, got nil")
+	}
+}
+
+func TestLoad_InvalidLogLevel(t *testing.T) {
+	sample := "[application]\nlog_level = \"verbose\"\n"
+	if _, err := Load(writeConfig(t, sample), Overrides{}); err == nil {
+		t.Fatal("expected error for invalid log_level, got nil")
+	}
+}
+
+func TestLoad_InvalidLogger(t *testing.T) {
+	sample := "[application]\nlogger = \"xml\"\n"
+	if _, err := Load(writeConfig(t, sample), Overrides{}); err == nil {
+		t.Fatal("expected error for invalid logger, got nil")
+	}
+}
+
+func TestLoad_NoRoutesAllowsEmptyMessageTemplate(t *testing.T) {
+	if _, err := Load(writeConfig(t, precedenceSample), Overrides{}); err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+}
+
 const precedenceSample = `
 [application]
 addr = "127.0.0.1:1000"
