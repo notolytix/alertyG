@@ -2,6 +2,7 @@ services:
   alertyg:
     image: ghcr.io/notolytix/alertyg:latest
     container_name: alertyg
+    init: true
     ports:
       - "7313:7313"
     volumes:
